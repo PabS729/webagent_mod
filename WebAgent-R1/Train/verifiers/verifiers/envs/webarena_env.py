@@ -16,9 +16,6 @@ from verifiers.parsers import XMLParser
 from verifiers.prompts.system_prompts import WEBARENA_SYS_PROMPT
 from verifiers.rubrics.webarena_rubric import WebArenaRubric
 from verifiers.utils import preprocess_dataset
-from verifiers.envs.Memory import ShotMemory, LongMemory, HistoryItem
-
-action_des = ""
 
 from verifiers.envs.WebArena.test_webarena import (
     URL_MAPPINGS,
@@ -28,8 +25,6 @@ from verifiers.envs.WebArena.test_webarena import (
     generate_trajectory, 
     create_none_action,
     create_webrl_id_based_action,
-    create_trek_based_action,
-    convert_action_to_webrl_based,
     evaluator_router,
     tempfile,
     subprocess,
@@ -122,39 +117,6 @@ def apply_webrl_format(messages: List[Dict[str, str]]) -> List[Dict[str, str]]:
     
     return [{'role': 'user', 'content': formatted_msg}]
 
-def apply_trek_format(messages: List[Dict[str, str]], screenshot: str, browser_html: str) -> List[Dict[str, str]]:
-    assist_msg = "<agent_history>"
-    system_msg = ""
-    ct = 0
-    checked = False
-    for msg in messages:
-        if msg["role"] == "assistant":
-            try: 
-                parse = json.loads(msg["content"][0]["text"])
-                fom = f"thinking: {parse["thinking"]}\n" + f"evaluation of previous step: {parse["evaluation_previous_goal"]}\n" + f"memory: {parse["memory"]}\n" + f"next_goal: {parse["next_goal"]}\n" + f"action: {parse["action"]}\n"
-                assist_msg += f"<step_{ct}>\n" + fom + f"\n</step_{ct}>\n"
-                ct += 1
-            except Exception as e:
-                print(e)
-                assist_msg += f"<step_{ct}>\n" + msg["content"][0]["text"] + f"\n</step_{ct}>\n"
-                ct += 1
-        if msg["role"] == "system" and not checked: 
-            system_msg = msg["content"][0]["text"]
-            checked = True
-    assist_msg += "</agent_history>"
-    browser_state = "\n<browser_state>\n" + browser_html + "</browser_state>\nThe last image is a screenshot of the current browserscreen, while the other images are screenshots of previous pages.\n"
-    user_msg = assist_msg + browser_state 
-    formatted_message = [
-    {"role": "system", "content": [{"type": "text", "text": system_msg}]},
-    {"role": "user",  "content": [{
-                                    "type": "image_url",
-                                    "image_url": {"url": f"data:image/png;base64,{screenshot}"}
-                                    },
-                                  {"type": "text", "text": user_msg + "\n\n" + action_des}]}
-    ]            
-
-    return formatted_message
-
 class WebArenaEnv(MultiStepEnv):
     def __init__(self,
                  dataset: str = "gsm8k",
@@ -176,7 +138,6 @@ class WebArenaEnv(MultiStepEnv):
 
         self.agent = None
         self.dummy_observation = "** Simplified html **"
-        
 
         # Format the system prompt with tool descriptions
         tool_descriptions = format_tool_descriptions(self.tool_schemas)
@@ -413,11 +374,9 @@ class WebArenaEnv(MultiStepEnv):
                 parsed_response = self.llm_parser.parse(response)
                 # print(f'\n>>> parsed_response: {parsed_response}') # debug purpose
                 # print(f'\n>>> parsed.answer: {parsed_response.answer}') # debug purpose
-                if hasattr(parsed_response, 'action') and parsed_response.answer is not None:
+                if hasattr(parsed_response, 'answer') and parsed_response.answer is not None:
                     parsed_action_str = self.map_url_to_local(parsed_response.answer)
-                    # parsed_action_str = convert_action_to_webrl_based(parsed_action_str)
-                    # action = create_webrl_id_based_action(parsed_action_str)
-                    action = create_trek_based_action(parsed_action_str)
+                    action = create_webrl_id_based_action(parsed_action_str)
                     action["raw_prediction"] = parsed_response.answer
                     obs, _, _, _, info = self.env.step(action, context_id)
 
@@ -431,9 +390,7 @@ class WebArenaEnv(MultiStepEnv):
                     obs = None
             else:
                 parsed_action_str = self.map_url_to_local(response)
-                # parsed_action_str = convert_action_to_webrl_based(parsed_action_str)
-                # action = create_webrl_id_based_action(parsed_action_str)
-                action = create_trek_based_action(parsed_action_str)
+                action = create_webrl_id_based_action(parsed_action_str)
                 action["raw_prediction"] = response
                 obs, _, _, _, info = self.env.step(action, context_id)
                 next_msg = {"role": "user", "content": ""}
@@ -566,7 +523,6 @@ class WebArenaEnv(MultiStepEnv):
 
         return states
 
-    #used for rl in webrl format 
     def step_webrl_async(self,
              states: List[Dict[str, Any]],
              llm: LLM,
@@ -576,12 +532,10 @@ class WebArenaEnv(MultiStepEnv):
         
         # if terminated, no need to repalce observation with ** Simplified html ** 
         # otherwise, need to replace observation with simplified html --> update completion ids and mask
-        
         live_indices = [i for i, s in enumerate(states) if not s["completed"]]
 
         print(f'\n======== live_indices: {live_indices} with traj length: {[self._get_step_count(states[i]["messages"]) for i in live_indices]} ===========') 
         
-
         def add_observation(messages, observation):
             round = self._get_step_count(messages)
             if round == 0:
@@ -694,7 +648,7 @@ class WebArenaEnv(MultiStepEnv):
 
         return states
 
-    # this is called.
+
     def step_webrl(self,
             states: List[Dict[str, Any]],
             llm: LLM,
@@ -718,11 +672,11 @@ class WebArenaEnv(MultiStepEnv):
         
         messages_to_step = [add_observation(states[i]["messages"], states[i]["cur_observation"]) for i in live_indices]
 
-        print(f'\n>>> messages_to_step: {json.dumps(messages_to_step, indent=4)}') # debug purpose
+        # print(f'\n>>> messages_to_step: {json.dumps(messages_to_step, indent=4)}') # debug purpose
 
         messages_to_step = [apply_webrl_format(msg) for msg in messages_to_step]
 
-        print(f'\n>>> messages_to_step (webrl format): {json.dumps(messages_to_step, indent=4)}') # debug purpose
+        # print(f'\n>>> messages_to_step (webrl format): {json.dumps(messages_to_step, indent=4)}') # debug purpose
         
 
         llm_responses = llm.chat(messages_to_step, sampling_params=sampling_params, use_tqdm=False) # type: ignore
@@ -752,13 +706,13 @@ class WebArenaEnv(MultiStepEnv):
                     # dummy_observation_ids = tokenizer.encode(self.dummy_observation)
                     states[j]["prompt_ids"] = llm_responses[i].prompt_token_ids[:-(len(init_observation_ids) + 5)] + dummy_observation_ids + llm_responses[i].prompt_token_ids[-5:] 
                     prefix_len = len(llm_responses[i].prompt_token_ids)
-                    print(f'>>> Prefix: {json.dumps(tokenizer.decode(llm_responses[i].prompt_token_ids))}') # debug purpose
+                    # print(f'>>> Prefix: {json.dumps(tokenizer.decode(llm_responses[i].prompt_token_ids))}') # debug purpose
                     total_prev_len = prefix_len
                 else:
                     if len(states[j]["messages"]) == 4:
                         # 4 for ['<|begin_of_text|>', 'Task', 'Instruction', ':']
                         intent_ids = states[j]["prompt_ids"][4:-(len(dummy_observation_ids) + 14)]
-                        print(f'>>> Intent ids: {intent_ids}\ntokens:{tokenizer.convert_ids_to_tokens(intent_ids)}\n{json.dumps(tokenizer.decode(intent_ids))}')
+                        # print(f'>>> Intent ids: {intent_ids}\ntokens:{tokenizer.convert_ids_to_tokens(intent_ids)}\n{json.dumps(tokenizer.decode(intent_ids))}')
                         # intent_ids = states[j]["prompt_ids"][3:-(len(dummy_observation_ids) + 14)]
                         states[j]["prompt_ids"] = states[j]["prompt_ids"][:-(len(dummy_observation_ids) + 5)] + intent_ids + states[j]["prompt_ids"][-5:]
                         
@@ -775,11 +729,11 @@ class WebArenaEnv(MultiStepEnv):
             states[j]["completion_ids"] = list(llm_responses[i].prompt_token_ids) # type: ignore
             states[j]["completion_ids"].extend(list(llm_responses[i].outputs[0].token_ids))
 
-            print(f'>>> Current completion ids (First): {json.dumps(tokenizer.decode(states[j]["completion_ids"]), indent=4)}') # debug purpose
+            # print(f'>>> Current completion ids (First): {json.dumps(tokenizer.decode(states[j]["completion_ids"]), indent=4)}') # debug purpose
 
             states[j]["completion_ids"] = states[j]["completion_ids"][prefix_len:]
 
-            print(f'>>> Current completion ids (Second): {json.dumps(tokenizer.decode(states[j]["completion_ids"]), indent=4)}') # debug purpose
+            # print(f'>>> Current completion ids (Second): {json.dumps(tokenizer.decode(states[j]["completion_ids"]), indent=4)}') # debug purpose
 
             # states[j]["completion_ids"] might contains old observation ids, need to replace it with dummy observation ids when states[j]["completed"] is False
             if states[j]["completed"] is True:
@@ -801,17 +755,16 @@ class WebArenaEnv(MultiStepEnv):
                     env_response_len -= len(cur_observation_ids) - len(dummy_observation_ids)
 
                 # parse action and interact with env to get new observation
-                print(f'\n>>> observation before env_response: {states[j]["cur_observation"]}') # debug purpose
+                # print(f'\n>>> observation before env_response: {states[j]["cur_observation"]}') # debug purpose
 
-                #env's responses
                 next_msg, obs = self.env_response(states[j]["messages"], context_id=j, is_thinking_format=False)
                 states[j]["messages"].append(next_msg)
                 if obs is not None:
                     states[j]["cur_observation"] = obs["text"]
+                
+                # print(f'\n>>> observation after env_response: {states[j]["cur_observation"]}') # debug purpose
 
-                print(f'\n>>> observation after env_response: {states[j]["cur_observation"]}') # debug purpose
-
-            print(f'>>> Current completion ids (Third): {json.dumps(tokenizer.decode(states[j]["completion_ids"]), indent=4)}') # debug purpose
+            # print(f'>>> Current completion ids (Third): {json.dumps(tokenizer.decode(states[j]["completion_ids"]), indent=4)}') # debug purpose
 
             # update completion masks
             if len(states[j]["completion_mask"]) != 0 and states[j]["completed"] is False:
@@ -826,157 +779,9 @@ class WebArenaEnv(MultiStepEnv):
                 states[j]["completion_mask"] = [1] * (new_completion_len - 1)
                 states[j]["completion_mask"].extend([self.env_mask] * 1)
 
-            print(f'current completion mask length: {len(states[j]["completion_mask"])}, sum: {sum(states[j]["completion_mask"])}') # debug purpose
-
-            assert len(states[j]["completion_mask"]) == len(states[j]["completion_ids"])
-
-        return states
-
-    def step_trek(self,
-            states: List[Dict[str, Any]],
-            llm: LLM,
-            sampling_params: SamplingParams,
-            tokenizer=None,
-            task_configs=None) -> List[Dict[str, Any],]:
-        
-        # if terminated, no need to repalce observation with ** Simplified html ** 
-        # otherwise, need to replace observation with simplified html --> update completion ids and mask
-        live_indices = [i for i, s in enumerate(states) if not s["completed"]]
-
-        print(f'\n======== live_indices: {live_indices} with traj length: {[self._get_step_count(states[i]["messages"]) for i in live_indices]} ===========') 
-        
-        # def add_observation(messages, observation):
-        #     round = self._get_step_count(messages)
-            # if round == 0:
-            #     messages[-1]['content'] += f'\n\nRound {round}\n\n' + observation
-            # else:
-            #     messages[-1]['content'] += f'Round {round}\n\n' + observation
-            # return messages
-        
-        # messages_to_step = [add_observation(states[i]["messages"], states[i]["cur_observation"]) for i in live_indices]
-        # message should have this format: 
-        # role: {"user" content: {thinking: "think", "evaluation_previous_goal": "observation", "memory", "next_goal", "action"}}
-        messages_to_step = [states[i]["messages"] for i in live_indices]
-        
-        print(f'\n>>> messages_to_step: {json.dumps(messages_to_step, indent=4)}') # debug purpose
-        scr_shots = [states[j]["cur_screenshot"] for j in live_indices]
-        #note: for each environment e.g. states[j]["messages"], the messages are stored as a list of Dict. Therefore, messages to step is a list which contains messages (type:list[dict]) from each state
-        #type: List[List[Dict]]
-        browser_htmls = [states[j]["cur_observation"] for j in live_indices]
-        messages_to_step = [apply_trek_format(msg, scr_shot, html) for msg, scr_shot, html in zip(messages_to_step, scr_shots, browser_htmls)]
-
-        print(f'\n>>> messages_to_step (trek format): {json.dumps(messages_to_step, indent=4)}') # debug purpose
-        
-
-        llm_responses = llm.chat(messages_to_step, sampling_params=sampling_params, use_tqdm=False) # type: ignore
-
-        dummy_observation_ids = tokenizer.encode(self.dummy_observation)
-
-        for idx, liv in enumerate(live_indices):
-            print(f'\n>>> processing live index: {liv}') # debug purpose
-            states[liv]["messages"].append({"role": "assistant", "content": llm_responses[idx].outputs[0].text}) # add model response to messages
-            # try:
-
-            #     states[j]["agent_state"].append()
-            # except Exception as e:
-
-            # print(f'>>> Current prompt ids (First): {json.dumps(tokenizer.decode(states[j]["prompt_ids"]), indent=4)}') # debug purpose
-
-            if self.is_completed(states[liv]["messages"], is_thinking_format=False):
-                '''if complted, no need to interact with env, no need to adjust completion ids and mask'''
-                states[liv]["completed"] = True
-                if len(states[liv]["prompt_ids"]) == 0: # if terminated at the first step
-                    states[liv]["prompt_ids"] = llm_responses[idx].prompt_token_ids # prefix is system + task + init_observation
-                    print("prompt id_completed: ", states[liv]["prompt_ids"])
-                prefix_len = len(states[liv]["prompt_ids"])
-                total_prev_len = prefix_len + len(states[liv]["completion_ids"])
-                print(prefix_len, total_prev_len)
-            else: # if not completed, adjust completion ids and mask with simplified html, and interact with env to get next observation
-                states[liv]["messages"][-2]["content"] = states[liv]["messages"][-2]["content"].replace(states[liv]["cur_observation"], self.dummy_observation)
-
-                if len(states[liv]["prompt_ids"]) == 0:
-                    init_observation_ids = tokenizer.encode(states[liv]["init_observation"])
-                    # dummy_observation_ids = tokenizer.encode(self.dummy_observation)
-                    states[liv]["prompt_ids"] = llm_responses[idx].prompt_token_ids[:-(len(init_observation_ids) + 5)] + dummy_observation_ids + llm_responses[idx].prompt_token_ids[-5:] 
-                    prefix_len = len(llm_responses[idx].prompt_token_ids)
-                    print(f'>>> Prefix: {json.dumps(tokenizer.decode(llm_responses[idx].prompt_token_ids))}') # debug purpose
-                    total_prev_len = prefix_len
-                else:
-                    #if len(states[j]["messages"]) == 4:
-                        # 4 for ['<|begin_of_text|>', 'Task', 'Instruction', ':']
-                    intent_ids = states[liv]["prompt_ids"][4:-(len(dummy_observation_ids) + 14)]
-                    print(f'>>> Intent ids: {intent_ids}\ntokens:{tokenizer.convert_ids_to_tokens(intent_ids)}\n{json.dumps(tokenizer.decode(intent_ids))}')
-                        # intent_ids = states[j]["prompt_ids"][3:-(len(dummy_observation_ids) + 14)]
-                    states[liv]["prompt_ids"] = states[liv]["prompt_ids"][:-(len(dummy_observation_ids) + 5)] + intent_ids + states[liv]["prompt_ids"][-5:]
-                        
-                    prefix_len = len(states[liv]["prompt_ids"])
-                    total_prev_len = prefix_len + len(states[liv]["completion_ids"])
-
-            print(f'>>> Current prompt ids (Second): {json.dumps(tokenizer.decode(states[liv]["prompt_ids"]), indent=4)}') # debug purpose
-
-            # get token lengths of env response and new completion
-            new_completion_len = len(llm_responses[idx].outputs[0].token_ids)
-            print(f'>>> Current new completion length: {new_completion_len}:\n{llm_responses[idx].outputs[0].token_ids}\n{tokenizer.convert_ids_to_tokens(llm_responses[idx].outputs[0].token_ids)}\n{json.dumps(tokenizer.decode(llm_responses[idx].outputs[0].token_ids), indent=4)}') # debug purpose
-
-            # update completion ids
-            states[liv]["completion_ids"] = list(llm_responses[idx].prompt_token_ids) # type: ignore
-            states[liv]["completion_ids"].extend(list(llm_responses[idx].outputs[0].token_ids))
-
-            print(f'>>> Current completion ids (First): {json.dumps(tokenizer.decode(states[liv]["completion_ids"]), indent=4)}') # debug purpose
-
-            states[liv]["completion_ids"] = states[liv]["completion_ids"][prefix_len:]
-
-            print(f'>>> Current completion ids (Second): {json.dumps(tokenizer.decode(states[liv]["completion_ids"]), indent=4)}') # debug purpose
-
-            # states[j]["completion_ids"] might contains old observation ids, need to replace it with dummy observation ids when states[j]["completed"] is False
-            if states[liv]["completed"] is True:
-                env_response_len  = len(list(llm_responses[idx].prompt_token_ids)) - total_prev_len
-                states[liv]["reward"] = self.llm_as_judge_reward_func(completion=states[liv]["messages"], prompt=task_configs[liv], context_id=liv, cur_obs=states[liv]["cur_observation"], is_think_format=False) # TODO: this is incorrect, each prompt should have its own env instance, rather than sharing the same env instance
-                states[liv]["n_steps"] = self._get_step_count(states[liv]["messages"])
-            else:
-                # this need to be adjusted with dummy observation
-                env_response_len  = len(list(llm_responses[idx].prompt_token_ids)) - total_prev_len
-                
-                # replace old observation ids with dummy observation ids
-                if prefix_len != len(list(llm_responses[idx].prompt_token_ids)):
-                    cur_observation_ids = tokenizer.encode(states[j]["cur_observation"])
-                    # dummy_observation_ids = tokenizer.encode(self.dummy_observation)
-
-                    # 5 connecting tokens ['<|im_end|>', '\n', '<|im_start|>', 'assistant', '\n']
-                    states[liv]["completion_ids"] = states[liv]["completion_ids"][:-(new_completion_len + len(cur_observation_ids) + 5)] + dummy_observation_ids + states[liv]["completion_ids"][-(new_completion_len + 5):] 
-
-                    env_response_len -= len(cur_observation_ids) - len(dummy_observation_ids)
-
-                # parse action and interact with env to get new observation
-                # print(f'\n>>> observation before env_response: {states[j]["cur_observation"]}') # debug purpose
-
-                #env's responses
-                next_msg, obs = self.env_response(states[liv]["messages"], context_id=liv, is_thinking_format=False)
-                states[liv]["messages"].append(next_msg)
-                if obs is not None:
-                    states[liv]["cur_observation"] = obs["text"]
-                    states[liv]["cur_screenshot"] = obs["image"]
-                
-                # print(f'\n>>> observation after env_response: {states[j]["cur_observation"]}') # debug purpose
-
-            # print(f'>>> Current completion ids (Third): {json.dumps(tokenizer.decode(states[j]["completion_ids"]), indent=4)}') # debug purpose
-
-            # update completion masks
-            if len(states[liv]["completion_mask"]) != 0 and states[liv]["completed"] is False:
-                env_response_len += 1
-                new_completion_len -= 1
-
-            states[liv]["completion_mask"].extend([self.env_mask] * (env_response_len))
-
-            if len(states[liv]["completion_mask"]) != 0:
-                states[liv]["completion_mask"].extend([1] * (new_completion_len))
-            else:
-                states[liv]["completion_mask"] = [1] * (new_completion_len - 1)
-                states[liv]["completion_mask"].extend([self.env_mask] * 1)
-
             # print(f'current completion mask length: {len(states[j]["completion_mask"])}, sum: {sum(states[j]["completion_mask"])}') # debug purpose
 
-            assert len(states[liv]["completion_mask"]) == len(states[liv]["completion_ids"])
+            assert len(states[j]["completion_mask"]) == len(states[j]["completion_ids"])
 
         return states
     
@@ -1103,10 +908,8 @@ class WebArenaEnv(MultiStepEnv):
                 "completed": False,
                 "completion_ids": [],
                 "completion_mask": [],
-                "agent_history": [],
                 "reward": 0.0,
-                "n_steps": 0,
-                "curr_screenshot": ""
+                "n_steps": 0
             }
 
             if state["storage_state"]:
@@ -1133,9 +936,7 @@ class WebArenaEnv(MultiStepEnv):
                 obs, info = self.env.reset(options={"config_obj": task})
                 is_reset = True
             state["init_observation"] = obs["text"]
-            state["cur_screenshot"] = obs["image"]
             state["cur_observation"] = state["init_observation"]
-            state["agent_history"].append("<Init>Agent Initialized</Init>\n")
 
             states.append(state)
 
@@ -1149,7 +950,6 @@ class WebArenaEnv(MultiStepEnv):
         
         tokenizer = llm.get_tokenizer()
 
-        #hyperparams
         custom_sp = sampling_params.clone()
         for k, v in self.sampling_args.items():
             setattr(custom_sp, k, v)
@@ -1177,8 +977,7 @@ class WebArenaEnv(MultiStepEnv):
         idx = 0
         while not all_completed:
 
-            # states = self.step_webrl(states, llm, custom_sp, tokenizer, task_configs)
-            states = self.step_trek(states, llm, custom_sp, tokenizer, task_configs)  
+            states = self.step_webrl(states, llm, custom_sp, tokenizer, task_configs)  
 
             all_completed = all(state["completed"] for state in states)
             idx += 1

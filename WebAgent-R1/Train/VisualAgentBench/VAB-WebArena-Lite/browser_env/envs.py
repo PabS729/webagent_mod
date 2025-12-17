@@ -122,7 +122,7 @@ class ScriptBrowserEnv(Env[dict[str, Observation], Action]):
         match observation_type:
             case "html" | "accessibility_tree" | "accessibility_tree_with_captioner" | "webrl":
                 self.text_observation_type = observation_type
-                self.image_observation_type = "image_som"
+                self.image_observation_type = ""
                 self.main_observation_type = "text"
             case "image":
                 self.image_observation_type = observation_type
