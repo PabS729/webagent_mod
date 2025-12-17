@@ -17,6 +17,8 @@ from gymnasium import spaces
 from PIL import Image, ImageDraw, ImageFont
 from playwright.sync_api import CDPSession, Page, ViewportSize
 from .html_tools.fetch import get_parsed_html
+import base64
+import cv2
 
 from browser_env.constants import (
     ASCII_CHARSET,
@@ -1110,6 +1112,23 @@ class ImageObservationProcessor(ObservationProcessor):
             or rect1[3] < rect2[1] + padding
         )
 
+    def ndarray_to_base64(arr: np.ndarray) -> str:
+        # Save dtype and shape so we can reconstruct the array later
+        meta = f"{arr.dtype}|{'x'.join(map(str, arr.shape))}|"
+        data_bytes = arr.tobytes()
+        # Combine meta + data and encode
+        payload = meta.encode() + data_bytes
+        return base64.b64encode(payload).decode('ascii')
+
+    def base64_to_ndarray(b64: str) -> np.ndarray:
+        payload = base64.b64decode(b64.encode('ascii'))
+        meta, data_bytes = payload.split(b'|', 2)[:2]
+        dtype = np.dtype(meta.decode())
+        # Re-find the split point after the second '|'
+        shape_str, data_bytes = data_bytes.split(b'|', 1)
+        shape = tuple(map(int, shape_str.decode().split('x')))
+        return np.frombuffer(data_bytes, dtype=dtype).reshape(shape)
+
     def process(self, page: Page) -> npt.NDArray[np.uint8]:
         try:
             browser_info = self.fetch_browser_info(page)
@@ -1147,6 +1166,8 @@ class ImageObservationProcessor(ObservationProcessor):
                 self.som_id_info = id2center
                 self.meta_data["obs_nodes_info"] = id2center
                 screenshot_som = np.array(bbox_img)
+                _, png = cv2.imencode('.png', screenshot_som)          # returns a 1-D uint8 ndarray
+                screenshot_som = base64.b64encode(png.tobytes()).decode()
                 return screenshot_som, content_str
         else:
             try:

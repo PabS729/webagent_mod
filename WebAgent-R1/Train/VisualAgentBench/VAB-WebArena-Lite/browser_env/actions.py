@@ -10,6 +10,7 @@ from enum import IntEnum
 from itertools import chain
 from typing import Any, TypedDict, Union, cast
 import time
+import json
 
 import numpy as np
 import numpy.typing as npt
@@ -513,7 +514,7 @@ def create_stop_action(answer: str) -> Action:
 
 
 @beartype
-def create_scroll_action(direction: str) -> Action:
+def create_scroll_action(direction: str, amount: float) -> Action:
     """Return the playwright action"""
     assert direction in ["up", "down"]
     action = create_none_action()
@@ -521,6 +522,7 @@ def create_scroll_action(direction: str) -> Action:
         {
             "action_type": ActionTypes.SCROLL,
             "direction": direction,
+            "amount": amount,
         }
     )
     return action
@@ -940,12 +942,12 @@ def execute_scroll(direction: str, page: Page) -> None:
         )
 
 @beartype
-def execute_scroll_webrl(direction: str, page: Page) -> None:
+def execute_scroll_webrl(direction: str, page: Page, num_pages: float) -> None:
     # perform the action which move 2/3 of the height of the page at a time
     if direction == "up":
-        page.mouse.wheel(0, -page.viewport_size['height'] * 2.0 / 3)
+        page.mouse.wheel(0, -page.viewport_size['height'] * num_pages)
     elif direction == "down":
-        page.mouse.wheel(0, page.viewport_size['height'] * 2.0 / 3)
+        page.mouse.wheel(0, page.viewport_size['height'] * num_pages)
 
 @beartype
 async def aexecute_scroll(direction: str, page: APage) -> None:
@@ -1301,12 +1303,15 @@ def execute_action_webrl(
             pass
         case ActionTypes.SCROLL:
             direction = "up" if "up" in action["direction"] else "down"
-            execute_scroll_webrl(direction, page)
+            execute_scroll_webrl(direction, page=page, num_pages=action["amount"])
         case ActionTypes.KEY_PRESS:
             keys = action["key_comb"]
             execute_key_press(keys, page)
-        case ActionTypes.MOUSE_CLICK:
-            execute_mouse_click(action["coords"][0], action["coords"][1], page)
+        case ActionTypes.PAGE_FOCUS:
+            page = browser_ctx.pages[action["page_number"]]
+            page.bring_to_front()
+        # case ActionTypes.MOUSE_CLICK:
+        #     execute_mouse_click(action["coords"][0], action["coords"][1], page)
         case ActionTypes.CLICK:
             # check each kind of locator in order
             # TODO[shuyanzh]: order is temp now
@@ -1343,6 +1348,12 @@ def execute_action_webrl(
             page.go_forward()
         case ActionTypes.GOTO_URL:
             page.goto(action["url"])
+        case ActionTypes.PAGE_CLOSE:
+            page.close()
+            if len(browser_ctx.pages) > 0:
+                page = browser_ctx.pages[-1]
+            else:
+                page = browser_ctx.new_page()
         case ActionTypes.SELECT_DROPDOWN_OPTION:
             # Click
             element_id = action["element_id"]
@@ -1376,6 +1387,8 @@ def execute_action_webrl(
 
     return page
 
+
+
 @beartype
 def execute_action(
     action: Action,
@@ -1393,7 +1406,8 @@ def execute_action(
 
         case ActionTypes.SCROLL:
             direction = "up" if "up" in action["direction"] else "down"
-            execute_scroll(direction, page)
+            index = action["index"]
+            execute_scroll(direction, page, index)
         case ActionTypes.KEY_PRESS:
             keys = action["key_comb"]
             execute_key_press(keys, page)
@@ -1999,8 +2013,130 @@ def create_webrl_id_based_action(action_str: str) -> Action:
                     element_id = action["kwargs"]["element"]
                     text = action["kwargs"]["argument"]
                     return create_search_action(text=text, element_id=element_id)
+                case "close_tab":
+                    return create_page_close_action()
+                case "tab_focus":
+                    match = re.search(r"tab_focus ?\[(\d+)\]", action_str)
+                    if not match:
+                        raise ActionParsingError(
+                            f"Invalid tab_focus action {action_str}"
+                        )
+                    page_number = int(match.group(1))
+                    return create_page_focus_action(page_number)
+                #case "wait":
+                    # match = re.search(r"wait ?\[(\d+)\]", action_str)
+                    # if not match:
+                    #     raise ActionParsingError(
+                    #         f"Invalid tab_focus action {action_str}"
+                    #     )
+                    # seconds = int(match.group(1))
+                    #time.sleep(3)
         case "exit": # stop answer
             answer = action['kwargs']['message']
             return create_stop_action(answer)
+
+    raise ActionParsingError(f"Invalid action {action_str}")
+
+
+@beartype
+def create_trek_based_action(action_str: str) -> Action:
+    """Main function to return individual webrl id based action"""
+    import ast
+    def remove_comments(code):
+        # 按行分割代码
+        for key in ['exit(','do(','go_backward(']:
+            if key in code:
+                return key + code.split(key)[-1]
+        lines = code.split('\n')
+        for i, line in enumerate(lines):
+            if line.strip().startswith('#'):
+                # 跳过注释行
+                continue
+            else:
+                # 返回非注释行及其后面的部分
+                return '\n'.join(lines[i:])
+        return ''
+
+    def parse_action(s: str) -> dict:
+        """
+        Parse a string of the form
+            action_name(param1=v1, param2=v2, ...)
+        into {'name': 'action_name', 'param1': 'v1', ...}
+        """
+        # 1. Split on the first '(' and last ')'
+        if not (s.endswith(')') and '(' in s):
+            raise ValueError("Malformed action string")
+        head, tail = s.split('(', 1)
+        head = head.strip()
+        tail = tail[:-1].strip()          # drop the trailing ')'
+
+        # 2. Build the result dict
+        result = {'name': head}
+
+        # 3. Parse the comma-separated key=value pairs inside the parentheses
+        #    Regex:  \s*([^=,\s]+)\s*=\s*([^,]+?)\s*(?=,|$)
+        pair_re = re.compile(r'\s*([^=,\s]+)\s*=\s*([^,]+?)\s*(?=,|$)')
+        for key, val in pair_re.findall(tail):
+            result[key] = val
+
+        return result
+
+    try:
+        #actionfunc has this form: action_name(param1=v1, param2=v2, ...)
+        all_output = json.loads(action_str)
+        action_func = all_output["action"]
+        action = parse_action(action_func)
+    except Exception as e:
+        raise ActionParsingError(f"No action specified: {action_str}")
+    if True:
+        action_type = action["name"].lower()
+        match action_type:
+            case "send_keys":
+                return create_key_press_action(key_comb=action["keys"])
+            case "scroll":
+                if action["down"] == True:
+                    return create_scroll_action(direction="down", amount=action["num_pages"])
+                else:
+                    return create_scroll_action(direction='up', amount=action["num_pages"])
+                
+            case "click_element_by_idex":
+                element_id = action["index"]
+                return create_click_action(element_id=element_id)
+            case "input_text":
+                element_id = action["index"]
+                text = action["text"]
+                return create_type_action_webrl(text=text, element_id=element_id)
+            case "hover":
+                element_id = action["index"]
+                return create_hover_action(element_id=element_id)
+            case "select_dropdown_option":
+                element_id = action["index"]
+                argument = action["text"]
+                return create_select_dropdown_option_action(argument=argument, element_id=element_id)
+            case "go_forward":
+                return create_go_forward_action()
+            case "go_back":
+                return create_go_back_action()
+            case "search_baidu":
+                element_id = action["index"]
+                text = action["query"]
+                return create_search_action(text=text, element_id=element_id)
+            case "close_tab":
+                return create_page_close_action()
+            case "switch_tab":
+                page_number = action["page_id"]
+                return create_page_focus_action(page_number)
+                #case "wait":
+                    # match = re.search(r"wait ?\[(\d+)\]", action_str)
+                    # if not match:
+                    #     raise ActionParsingError(
+                    #         f"Invalid tab_focus action {action_str}"
+                    #     )
+                    # seconds = int(match.group(1))
+                    #time.sleep(3)
+            case "exit": # stop answer
+                answer = action["text"]
+                
+                return create_stop_action(answer)
 
     raise ActionParsingError(f"Invalid action {action_str}")
