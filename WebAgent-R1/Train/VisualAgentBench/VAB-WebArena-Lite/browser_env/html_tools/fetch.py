@@ -98,6 +98,7 @@ def get_parsed_html(page):
     page_html = res.get("html", "")
     
     packet["html"] = page_html
+    print("parsed html:", page_html)
     
     # for debug
     save_debug_info(packet)

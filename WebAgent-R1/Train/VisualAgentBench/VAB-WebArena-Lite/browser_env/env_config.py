@@ -8,10 +8,15 @@ if DATASET not in ["webarena", "visualwebarena"]:
 # WebArena
 if DATASET == "webarena":
     REDDIT = os.environ.get("REDDIT", "")
+    REDDIT = "http://127.0.0.1:8080"
     SHOPPING = os.environ.get("SHOPPING", "")
+    SHOPPING = "http://127.0.0.1:8082"
     SHOPPING_ADMIN = os.environ.get("SHOPPING_ADMIN", "")
+    SHOPPING_ADMIN = "http://127.0.0.1:8083/admin"
     GITLAB = os.environ.get("GITLAB", "")
+    GITLAB = "http://127.0.0.1:9001"
     WIKIPEDIA = os.environ.get("WIKIPEDIA", "")
+    WIKIPEDIA = "http://127.0.0.1:8087"
     MAP = os.environ.get("MAP", "")
     HOMEPAGE = os.environ.get("HOMEPAGE", "")
     assert (

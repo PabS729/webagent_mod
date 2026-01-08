@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import List
 import cv2
 import shutil
-
+import wandb
 import openai
 import requests
 import torch
@@ -28,6 +28,7 @@ from agent import (
     construct_agent,
 )
 from agent.prompts import *
+
 from browser_env import (
     Action,
     ActionTypes,

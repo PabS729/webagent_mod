@@ -1,6 +1,6 @@
 #!/bin/bash
 
-PUBLIC_HOSTNAME="localhost" # 'localhost' / '10.189.112.188'
+PUBLIC_HOSTNAME="10.244.166.146" # 'localhost' / '10.189.112.188'
 
 export DATASET="webarena"
 

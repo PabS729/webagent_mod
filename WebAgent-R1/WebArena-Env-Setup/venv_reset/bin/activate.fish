@@ -33,7 +33,7 @@ end
 # Unset irrelevant variables.
 deactivate nondestructive
 
-set -gx VIRTUAL_ENV /p/llmresearch/tqf5qb/projects/WebAgent-R1/WebAgent-R1/WebArena-Env-Setup/venv_reset
+set -gx VIRTUAL_ENV /mnt/data/2/user_workspace/huangshizhou/WebAgent-R1/WebAgent-R1/WebArena-Env-Setup/venv_reset
 
 set -gx _OLD_VIRTUAL_PATH $PATH
 set -gx PATH "$VIRTUAL_ENV/"bin $PATH

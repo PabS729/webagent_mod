@@ -5,6 +5,7 @@ set -e
 
 source 00_vars.sh
 
+
 WORKING_DIR=$(pwd)
 
 docker create --name shopping -p $SHOPPING_PORT:80 shopping_final_0712
@@ -15,6 +16,7 @@ docker create --name wikipedia --volume=${WORKING_DIR}/wiki/:/data -p $WIKIPEDIA
 
 # openstreetmap docker set up
 cd openstreetmap-website/
+# source ../00_vars.sh
 
 # tile server URL (use default openstreetmap server)
 OSM_TILE_SERVER_URL="https://tile.openstreetmap.org/{z}/{x}/{y}.png"

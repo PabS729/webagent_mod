@@ -83,26 +83,33 @@ def renew_comb(comb: list[str], auth_folder: str = "./.auth") -> None:
     context_manager = sync_playwright()
     playwright = context_manager.__enter__()
     browser = playwright.chromium.launch(headless=HEADLESS)
+    
     context = browser.new_context()
     page = context.new_page()
 
     if "shopping" in comb:
+        print("opening pages for login", SHOPPING)
         username = ACCOUNTS["shopping"]["username"]
         password = ACCOUNTS["shopping"]["password"]
-        page.goto(f"{SHOPPING}/customer/account/login/")
+        # page.goto(f"{SHOPPING}/customer/account/login/")
+        page.goto("http://127.0.0.1:8082/customer/account/login/")
+        # print(page.content())
         page.get_by_label("Email", exact=True).fill(username)
         page.get_by_label("Password", exact=True).fill(password)
         page.get_by_role("button", name="Sign In").click()
 
     if "reddit" in comb:
+        print("opening pages for login", REDDIT)
         username = ACCOUNTS["reddit"]["username"]
         password = ACCOUNTS["reddit"]["password"]
         page.goto(f"{REDDIT}/login")
         page.get_by_label("Username").fill(username)
         page.get_by_label("Password").fill(password)
         page.get_by_role("button", name="Log in").click()
+        print("finished")
 
     if "classifieds" in comb:
+        print("opening pages for login", CLASSIFIEDS)
         username = ACCOUNTS["classifieds"]["username"]
         password = ACCOUNTS["classifieds"]["password"]
         page.goto(f"{CLASSIFIEDS}/index.php?page=login")
@@ -111,6 +118,7 @@ def renew_comb(comb: list[str], auth_folder: str = "./.auth") -> None:
         page.get_by_role("button", name="Log in").click()
 
     if "shopping_admin" in comb:
+        print("opening pages for login", SHOPPING_ADMIN)
         username = ACCOUNTS["shopping_admin"]["username"]
         password = ACCOUNTS["shopping_admin"]["password"]
         page.goto(f"{SHOPPING_ADMIN}")
@@ -119,6 +127,7 @@ def renew_comb(comb: list[str], auth_folder: str = "./.auth") -> None:
         page.get_by_role("button", name="Sign in").click()
 
     if "gitlab" in comb:
+        print("opening pages for login", GITLAB)
         username = ACCOUNTS["gitlab"]["username"]
         password = ACCOUNTS["gitlab"]["password"]
         page.goto(f"{GITLAB}/users/sign_in")
@@ -158,6 +167,7 @@ def main(auth_folder: str = "./.auth") -> None:
     # parallel checking if the cookies are expired  
     futures = []
     cookie_files = list(glob.glob(f"{auth_folder}/*.json"))
+    # if True:
     with ThreadPoolExecutor(max_workers=8) as executor:
         for c_file in cookie_files:
             comb = get_site_comb_from_filepath(c_file)

@@ -8,7 +8,8 @@ import urllib
 from pathlib import Path
 from typing import Any, Optional, Tuple, Union
 from urllib.parse import urljoin
-
+import nltk
+nltk.download('punkt_tab')
 import evaluate  # type: ignore[import]
 import requests
 from beartype import beartype
@@ -47,7 +48,7 @@ from evaluation_harness.helper_functions import (
 Trajectory = list[Union[Action, StateInfo]]
 
 
-@beartype
+# @beartype
 class Evaluator(object):
     def __init__(self, eval_tag: str = "") -> None:
         self.eval_tag = eval_tag
@@ -55,7 +56,7 @@ class Evaluator(object):
     def __call__(
         self,
         trajectory: Trajectory,
-        config_file: Path | str,
+        config_obj,
         page: Page | PseudoPage
     ) -> float:
         raise NotImplementedError
@@ -63,7 +64,7 @@ class Evaluator(object):
     @staticmethod
     def get_last_action(trajectory: Trajectory) -> Action:
         try:
-            is_bearable(trajectory[-1], Action)
+            # is_bearable(trajectory[-1], Action)
             last_action = trajectory[-1]
         except Exception:
             raise ValueError(
@@ -136,7 +137,7 @@ class NumericEvaluator(Evaluator):
         raise ValueError(f"Invalid inequality string: {inequality}")
 
 
-@beartype
+# @beartype
 class StringEvaluator(Evaluator):
     """Check whether the answer is correct with:
     exact match: the answer is exactly the same as the reference answer
@@ -145,7 +146,7 @@ class StringEvaluator(Evaluator):
     """
 
     @staticmethod
-    @beartype
+    # @beartype
     def clean_answer(answer: str) -> str:
         if answer.startswith("'") and answer.endswith("'"):
             answer = answer[1:-1]
@@ -154,17 +155,19 @@ class StringEvaluator(Evaluator):
         return answer.lower()
 
     @staticmethod
-    @beartype
+    # @beartype
     def exact_match(ref: str, pred: Union[str, int]) -> float:
         if isinstance(pred, int):
             pred = str(pred)
+        if ref is None:
+            return 0
         return float(
             StringEvaluator.clean_answer(pred)
             == StringEvaluator.clean_answer(ref)
         )
 
     @staticmethod
-    @beartype
+    # @beartype
     def must_include(ref: str, pred: str) -> float:
         clean_ref = StringEvaluator.clean_answer(ref)
         clean_pred = StringEvaluator.clean_answer(pred)
@@ -181,7 +184,7 @@ class StringEvaluator(Evaluator):
             return float(clean_ref in clean_pred)
 
     @staticmethod
-    @beartype
+    # @beartype
     def must_exclude(ref: str, pred: str) -> float:
         """Returns 1 if pred is not in ref, and 0 otherwise"""
         clean_ref = StringEvaluator.clean_answer(ref)
@@ -195,33 +198,39 @@ class StringEvaluator(Evaluator):
             return float(clean_ref not in clean_pred)
 
     @staticmethod
-    @beartype
+    # @beartype
     def fuzzy_match(ref: str, pred: str, intent: str) -> float:
         return llm_fuzzy_match(pred, ref, intent)
 
     @staticmethod
-    @beartype
+    # @beartype
     def ua_match(ref: str, pred: str, intent: str) -> float:
         return llm_ua_match(pred, ref, intent)
 
     def __call__(
         self,
         trajectory: Trajectory,
-        config_file: Path | str,
+        config_obj,
         page: Page | PseudoPage | None = None
     ) -> float:
-        with open(config_file, "r") as f:
-            configs = json.load(f)
+        # with open(config_obj, "r") as f:
+        #     configs = json.load(f)
+        configs = config_obj
 
         last_action = self.get_last_action(trajectory)
-        pred = self.clean_answer(last_action["answer"])
+        pred = self.clean_answer(last_action)
 
         score = 1.0
         for approach, value in configs["eval"]["reference_answers"].items():
             match approach:
                 case "exact_match":
+                    if value is None:
+                        continue
+                    # print(configs, value, pred)
                     score *= self.exact_match(ref=value, pred=pred)
                 case "required_values":
+                    if value is None:
+                        continue
                     required_values = value
                     assert isinstance(required_values, list)
                     pred = NumericEvaluator.str_2_int(pred)
@@ -239,6 +248,8 @@ class StringEvaluator(Evaluator):
                                 ]
                             )
                 case "must_include":
+                    if value is None:
+                        continue
                     assert isinstance(value, list)
                     for must_value in value:
                         value_or = must_value.split(" |OR| ")
@@ -259,6 +270,8 @@ class StringEvaluator(Evaluator):
                             break
                     score = score * found
                 case "fuzzy_match":
+                    if value is None:
+                        continue
                     intent = configs["intent"]
                     if value == "N/A":
                         # if the instruction only asks the model to generate N/A when encountering an unachievable task
@@ -288,11 +301,12 @@ class StringSoftEvaluator(Evaluator):
     def __call__(
         self,
         trajectory: Trajectory,
-        config_file: Path | str,
+        config_obj,
         page: Page | PseudoPage | None = None
     ) -> float:
-        with open(config_file, "r") as f:
-            configs = json.load(f)
+        # with open(config_obj, "r") as f:
+        #     configs = json.load(f)
+        configs = config_obj
 
         last_action = self.get_last_action(trajectory)
         pred = last_action["answer"]
@@ -303,18 +317,19 @@ class StringSoftEvaluator(Evaluator):
         return float(rouge["rouge1"])
 
 
-@beartype
+# @beartype
 class URLExactEvaluator(Evaluator):
     """Check whether the URL is exactly the same as of the reference URLs"""
 
     def __call__(
         self,
         trajectory: Trajectory,
-        config_file: Path | str,
+        config_obj,
         page: Page | PseudoPage
     ) -> float:
-        with open(config_file, "r") as f:
-            configs = json.load(f)
+        # with open(config_obj, "r") as f:
+        #     configs = json.load(f)
+        configs = config_obj
 
         def clean_url(url: str) -> str:
             url = str(url)
@@ -344,7 +359,7 @@ class URLExactEvaluator(Evaluator):
             raise ValueError(f"Unknown matching rule: {matching_rule}")
 
 
-@beartype
+# @beartype
 class HTMLContentExactEvaluator(Evaluator):
     """Check whether the contents appear in the page"""
 
@@ -356,12 +371,12 @@ class HTMLContentExactEvaluator(Evaluator):
     def __call__(
         self,
         trajectory: Trajectory,
-        config_file: Path | str,
+        config_obj,
         page: Page | PseudoPage
     ) -> float:
-        with open(config_file, "r") as f:
-            configs = json.load(f)
-
+        # with open(config_obj, "r") as f:
+        #     configs = json.load(f)
+        configs = config_obj
         targets = configs["eval"]["program_html"]
 
         score = 1.0
@@ -486,7 +501,7 @@ class HTMLContentExactEvaluator(Evaluator):
         return score
 
 
-@beartype
+# @beartype
 class PageImageEvaluator(Evaluator):
     """Check whether the answer is correct by querying a vision model."""
 
@@ -499,11 +514,12 @@ class PageImageEvaluator(Evaluator):
     def __call__(
         self,
         trajectory: Trajectory,
-        config_file: Path | str,
+        config_obj,
         page: Page | PseudoPage | None = None
     ) -> float:
-        with open(config_file, "r") as f:
-            configs = json.load(f)
+        # with open(config_obj, "r") as f:
+        #     configs = json.load(f)
+        configs = config_obj
 
         for query in configs["eval"]["page_image_query"]:
             locator: str = query["eval_image_class"]
@@ -617,13 +633,13 @@ class EvaluatorComb:
     def __call__(
         self,
         trajectory: Trajectory,
-        config_file: Path | str,
+        config_obj,
         page: Page | PseudoPage
     ) -> float:
 
         score = 1.0
         for evaluator in self.evaluators:
-            cur_score = evaluator(trajectory, config_file, page)
+            cur_score = evaluator(trajectory, config_obj, page)
             score *= cur_score
 
         return score
@@ -631,13 +647,17 @@ class EvaluatorComb:
 
 @beartype
 def evaluator_router(
-    config_file: Path | str, captioning_fn=None
+    config_obj, eval_types=None, captioning_fn=None
 ) -> EvaluatorComb:
     """Router to get the evaluator class"""
-    with open(config_file, "r") as f:
-        configs = json.load(f)
+    # with open(config_obj, "r") as f:
+    #     configs = json.load(f)
+    configs = config_obj
 
-    eval_types = configs["eval"]["eval_types"]
+    if config_obj == "": 
+        pass
+    else:
+        eval_types = configs["eval"]["eval_types"]
     evaluators: list[Evaluator | EvaluatorPartial] = []
     for eval_type in eval_types:
         match eval_type:

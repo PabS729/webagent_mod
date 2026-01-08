@@ -35,6 +35,31 @@ from verifiers.envs.WebArena.test_webarena import (
     HTMLContentExactEvaluator
 )
 
+# from Eval import *
+
+from typing import Any, Dict
+
+def flatten(obj: Any, parent_key: str = "", sep: str = ".") -> Dict[str, str]:
+    """
+    把嵌套结构拍平成 dict[str, str]
+    例:
+        {'config_obj': {'sites': ['a','b'], 'task_id': 148}}
+        ->
+        {'config_obj.sites': 'a,b', 'config_obj.task_id': '148'}
+    """
+    items: Dict[str, str] = {}
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            new_key = f"{parent_key}{sep}{k}" if parent_key else k
+            items.update(flatten(v, new_key, sep=sep))
+    elif isinstance(obj, list):
+        # 列表用逗号拼接成字符串
+        items[parent_key] = ",".join(str(i) for i in obj)
+    else:
+        # 基本类型直接转字符串
+        items[parent_key] = str(obj)
+    return items
+
 def infer_schema_from_function(func: Callable) -> Dict[str, Any]:
     """Infers a tool schema from a function's signature and docstring."""
     sig = inspect.signature(func)
@@ -125,7 +150,7 @@ class WebArenaEnv(MultiStepEnv):
                  few_shot: List[Dict[str, str]] = [],
                  mask_env_response: bool = True,
                  max_steps: int = 10,
-                 n_contexts=3,
+                 n_contexts=4,
                  **kwargs):
         
         # Infer schemas from tool functions
@@ -205,7 +230,7 @@ class WebArenaEnv(MultiStepEnv):
             save_trace_enabled=args.save_trace_enabled,
             sleep_after_execution=args.sleep_after_execution,
             captioning_fn=None,
-            n_contexts=self.n_contexts,
+            # n_contexts=self.n_contexts,
         )
 
         return env
@@ -263,17 +288,17 @@ class WebArenaEnv(MultiStepEnv):
     def outcome_reward_func(self, llm_as_judge_reward, **kwargs) -> List[float]:
         return llm_as_judge_reward
 
-    def llm_as_judge_reward_func(self, completion: List[Dict[str, str]], prompt: dict, context_id: int, cur_obs: str, is_think_format=True, **kwargs) -> float:
+    def llm_as_judge_reward_func(self, completion: List[Dict[str, str]], prompt: dict, context_id: int, cur_obs: str, config_obj, is_think_format=True, **kwargs) -> float:
         
-        # print(f'\n\n>>> How many completions: {len(completion)} asking for reward\n\n') # debug purpose
-        # print(f'\n\n>>> How many prompts: {len(prompt)} asking for reward\n\n') # debug purpose
-        # print(f'\n\n>>> How many contexts in env: {len(self.env.contexts)} asking for reward\n\n') # debug purpose
-        # print(f'\n\n>>> How many context_id: {context_id} asking for reward\n\n') # debug purpose
+        print(f'\n\n>>> How many completions: {len(completion)} asking for reward\n\n') # debug purpose
+        print(f'\n\n>>> How many prompts: {len(prompt)} asking for reward\n\n') # debug purpose
+        print(f'\n\n>>> How many contexts in env: {len(self.env.contexts)} asking for reward\n\n') # debug purpose
+        print(f'\n\n>>> How many context_id: {context_id} asking for reward\n\n') # debug purpose
 
-        config_obj = prompt
+        # config_obj = prompt
 
         eval_types = config_obj["eval"]["eval_types"]
-        evaluator = evaluator_router(config_file="", eval_types=eval_types)
+        evaluator = evaluator_router(config_obj=config_obj, eval_types=eval_types)
 
         if is_think_format:
             last_action = self.get_last_answer(completion)
@@ -298,10 +323,10 @@ class WebArenaEnv(MultiStepEnv):
         # last_observation = self.env._get_obs(context_id)["text"]
 
         score = evaluator(
-            trajectory=[],
-            config_file="",
-            exit_message=exit_message,
-            config_obj=config_obj, 
+            trajectory=[last_action],
+            config_obj=config_obj,
+            # exit_message=exit_message,
+            # config_obj=config_obj, 
             page=self.env._get_page(context_id)
         )  
 
@@ -506,7 +531,7 @@ class WebArenaEnv(MultiStepEnv):
             state["completion_mask"].extend([self.env_mask] * new_copletion_think_len)
             state["completion_mask"].extend([1] * new_completion_answer_len)
 
-            # print(f'current completion mask length: {len(state["completion_mask"])}, sum: {sum(state["completion_mask"])}') # debug purpose
+            print(f'current completion mask length: {len(state["completion_mask"])}, sum: {sum(state["completion_mask"])}') # debug purpose
 
             assert len(state["completion_mask"]) == len(state["completion_ids"])
 
@@ -674,21 +699,24 @@ class WebArenaEnv(MultiStepEnv):
 
         # print(f'\n>>> messages_to_step: {json.dumps(messages_to_step, indent=4)}') # debug purpose
 
-        messages_to_step = [apply_webrl_format(msg) for msg in messages_to_step]
+        messages_to_step = [[msg[0], *apply_webrl_format(msg[1:])] for msg in messages_to_step]
 
-        # print(f'\n>>> messages_to_step (webrl format): {json.dumps(messages_to_step, indent=4)}') # debug purpose
+        print(f'\n>>> messages_to_step (webrl format): {json.dumps(messages_to_step, indent=4)}') # debug purpose
         
 
         llm_responses = llm.chat(messages_to_step, sampling_params=sampling_params, use_tqdm=False) # type: ignore
-
+        
         dummy_observation_ids = tokenizer.encode(self.dummy_observation)
-
+        
         for i, j in enumerate(live_indices):
             print(f'\n>>> processing live index: {j}') # debug purpose
             states[j]["messages"].append({"role": "assistant", "content": llm_responses[i].outputs[0].text}) # add model response to messages
 
             # print(f'>>> Current prompt ids (First): {json.dumps(tokenizer.decode(states[j]["prompt_ids"]), indent=4)}') # debug purpose
-
+            raw_text = llm_responses[i].outputs[0].text
+            print("RAW text length (char):", len(raw_text))
+            print("RAW token count:", len(tokenizer.encode(raw_text)))
+            print("RAW tail:", repr(raw_text[-200:]))   # 看末尾是不是突然断掉
             if self.is_completed(states[j]["messages"], is_thinking_format=False):
                 '''if complted, no need to interact with env, no need to adjust completion ids and mask'''
                 states[j]["completed"] = True
@@ -719,11 +747,11 @@ class WebArenaEnv(MultiStepEnv):
                     prefix_len = len(states[j]["prompt_ids"])
                     total_prev_len = prefix_len + len(states[j]["completion_ids"])
 
-            # print(f'>>> Current prompt ids (Second): {json.dumps(tokenizer.decode(states[j]["prompt_ids"]), indent=4)}') # debug purpose
+            print(f'>>> Current prompt ids (Second): {json.dumps(tokenizer.decode(states[j]["prompt_ids"]), indent=4)}') # debug purpose
 
             # get token lengths of env response and new completion
             new_completion_len = len(llm_responses[i].outputs[0].token_ids)
-            # print(f'>>> Current new completion length: {new_completion_len}:\n{llm_responses[i].outputs[0].token_ids}\n{tokenizer.convert_ids_to_tokens(llm_responses[i].outputs[0].token_ids)}\n{json.dumps(tokenizer.decode(llm_responses[i].outputs[0].token_ids), indent=4)}') # debug purpose
+            print(f'>>> Current new completion length: {new_completion_len}:\n{llm_responses[i].outputs[0].token_ids}\n{tokenizer.convert_ids_to_tokens(llm_responses[i].outputs[0].token_ids)}\n{json.dumps(tokenizer.decode(llm_responses[i].outputs[0].token_ids), indent=4)}') # debug purpose
 
             # update completion ids
             states[j]["completion_ids"] = list(llm_responses[i].prompt_token_ids) # type: ignore
@@ -738,7 +766,8 @@ class WebArenaEnv(MultiStepEnv):
             # states[j]["completion_ids"] might contains old observation ids, need to replace it with dummy observation ids when states[j]["completed"] is False
             if states[j]["completed"] is True:
                 env_response_len  = len(list(llm_responses[i].prompt_token_ids)) - total_prev_len
-                states[j]["reward"] = self.llm_as_judge_reward_func(completion=states[j]["messages"], prompt=task_configs[j], context_id=j, cur_obs=states[j]["cur_observation"], is_think_format=False) # TODO: this is incorrect, each prompt should have its own env instance, rather than sharing the same env instance
+                states[j]["reward"] = self.llm_as_judge_reward_func(completion=states[j]["messages"], prompt=task_configs[j], context_id=j, cur_obs=states[j]["cur_observation"],config_obj = states[j]["configs"], is_think_format=False) # TODO: this is incorrect, each prompt should have its own env instance, rather than sharing the same env instance
+                # states[j]["reward"] = 0
                 states[j]["n_steps"] = self._get_step_count(states[j]["messages"])
             else:
                 # this need to be adjusted with dummy observation
@@ -779,7 +808,7 @@ class WebArenaEnv(MultiStepEnv):
                 states[j]["completion_mask"] = [1] * (new_completion_len - 1)
                 states[j]["completion_mask"].extend([self.env_mask] * 1)
 
-            # print(f'current completion mask length: {len(states[j]["completion_mask"])}, sum: {sum(states[j]["completion_mask"])}') # debug purpose
+            print(f'current completion mask length: {len(states[j]["completion_mask"])}, sum: {sum(states[j]["completion_mask"])}') # debug purpose
 
             assert len(states[j]["completion_mask"]) == len(states[j]["completion_ids"])
 
@@ -902,6 +931,7 @@ class WebArenaEnv(MultiStepEnv):
                 "messages": task['prompt'],
                 "cur_observation": "",
                 "init_observation": "",
+                "configs": task,
                 "storage_state": task['storage_state'],
                 "prompt_messages": len(task['prompt']),
                 "prompt_ids": [],
@@ -921,7 +951,7 @@ class WebArenaEnv(MultiStepEnv):
                     [
                         "python",
                         # "auto_login.py",
-                        "/workspace/verifiers/verifiers/envs/WebArena/auto_login.py",
+                        "/mnt/data/2/user_workspace/huangshizhou/WebAgent-R1/WebAgent-R1/Train/verifiers/verifiers/envs/WebArena/auto_login.py",
                         "--auth_folder",
                         temp_dir,
                         "--site_list",
@@ -933,8 +963,10 @@ class WebArenaEnv(MultiStepEnv):
             task["storage_state"] = state["storage_state"]
             if not is_reset:
                 print(f'\n\n=====reset all context_windows ({len(tasks)} windows)=====') # debug purpose
+                # flat = flatten(task)
                 obs, info = self.env.reset(options={"config_obj": task})
                 is_reset = True
+                print("got observation: ", obs)
             state["init_observation"] = obs["text"]
             state["cur_observation"] = state["init_observation"]
 
@@ -976,7 +1008,8 @@ class WebArenaEnv(MultiStepEnv):
         # main loop
         idx = 0
         while not all_completed:
-
+            # for state in states:
+            #     print(state["cur_observation"])
             states = self.step_webrl(states, llm, custom_sp, tokenizer, task_configs)  
 
             all_completed = all(state["completed"] for state in states)

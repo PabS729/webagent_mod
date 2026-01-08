@@ -2,7 +2,15 @@ from typing import List, Dict
 
 from verifiers.parsers import XMLParser
 from verifiers.rubrics import Rubric
-
+# import sys, os, importlib.util
+# print("=== debug ===")
+# print("cwd        :", os.getcwd())
+# print("argv[0]    :", sys.argv[0])
+# print("sys.path[0]:", sys.path[0] if sys.path else "")
+# spec = importlib.util.find_spec("Eval")
+# print("Eval spec  :", spec)
+# print("=== end ===")
+# from Eval.evaluation_harness.evaluators import evaluator_router
 from verifiers.envs.WebArena.test_webarena import evaluator_router
 
 class WebArenaRubric(Rubric):

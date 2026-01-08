@@ -17,3 +17,12 @@ echo -n -e "Waiting 60 seconds for all services to start..."
 sleep 60
 echo -n -e " done\n"
 
+set +e   # 关闭快速失败
+cd ..
+source 00_vars.sh
+sleep 5
+for p in $SHOPPING_PORT $SHOPPING_ADMIN_PORT $REDDIT_PORT $GITLAB_PORT $WIKIPEDIA_PORT $MAP_PORT; do
+  echo -n "port $p  "
+  curl -s -o /dev/null -w "%{http_code}\n" http://localhost:$p || echo "DOWN"
+done
+

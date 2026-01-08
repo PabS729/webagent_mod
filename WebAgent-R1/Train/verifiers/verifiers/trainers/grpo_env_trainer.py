@@ -17,7 +17,7 @@ from trl import GRPOTrainer, GRPOConfig
 from trl.data_utils import apply_chat_template, maybe_apply_chat_template
 from trl.import_utils import is_rich_available
 from trl.trainer.utils import pad
-
+from verifiers.envs.environment import SamplingParams
 from verifiers.envs.environment import Environment
 from verifiers.utils.logging_utils import print_prompt_completions_sample
 
@@ -28,6 +28,8 @@ if is_wandb_available():
     import wandb
 
 import json
+
+
 
 RewardFunc = Union[str, PreTrainedModel, Callable[[list, list], list[float]]]
 
@@ -63,6 +65,19 @@ class GRPOEnvTrainer(GRPOTrainer):
             **kwargs,
         )
         self.env = env
+        self.sampling_params = SamplingParams(
+    temperature=0.7,
+    top_p=0.95,
+    top_k=-1,
+    stop=[],                  # 现在真正空
+    # max_tokens=2048,
+)        # Top-K 截断；0 表示关闭，常用 0 或 40~50
+        self.max_prompt_length=16382
+
+    def _prepare_inputs(self, inputs):
+        inputs = super()._prepare_inputs(inputs)
+        inputs["num_items_in_batch"] = self._num_items_in_batch
+        return inputs
 
     def _generate_and_score_completions(
          self, inputs: dict[str, Union[torch.Tensor, Any]]   
@@ -81,7 +96,7 @@ class GRPOEnvTrainer(GRPOTrainer):
     
         # prompts_text = gather_object(prompts_text)
         # print(f'\n>>> (after gather) prompts_text at device {device} (length: {len(prompts_text)}): {json.dumps(prompts_text, indent=2)}')
-
+        # self._num_items_in_batch = 
         prompt_inputs = Trainer._prepare_inputs(self, prompt_inputs) # type: ignore
         prompt_ids, prompt_mask = prompt_inputs["input_ids"], prompt_inputs["attention_mask"]
 
@@ -192,7 +207,7 @@ class GRPOEnvTrainer(GRPOTrainer):
                 # print(f'\nprompt_completion_ids shape: {prompt_completion_ids.shape}')
                 # print(f'\nattention_mask shape: {attention_mask.shape}')
                 # print(f'\nlogits_to_keep: {logits_to_keep}')
-                old_per_token_logps = self._get_per_token_logps(
+                old_per_token_logps,_ = self._get_per_token_logps_and_entropies(
                     self.model, prompt_completion_ids, attention_mask, logits_to_keep
                 )
             else:
@@ -202,17 +217,17 @@ class GRPOEnvTrainer(GRPOTrainer):
             if self.beta == 0.0:
                 ref_per_token_logps = None
             elif self.ref_model is not None:
-                ref_per_token_logps = self._get_per_token_logps(
+                ref_per_token_logps,_ = self._get_per_token_logps_and_entropies(
                     self.ref_model, prompt_completion_ids, attention_mask, logits_to_keep
                 )
             else:
                 with self.accelerator.unwrap_model(self.model).disable_adapter():
-                    ref_per_token_logps = self._get_per_token_logps(
+                    ref_per_token_logps,_ = self._get_per_token_logps_and_entropies(
                         self.model, prompt_completion_ids, attention_mask, logits_to_keep
                     )
         
         # print(f'>>> Finished computing rewards')
-
+        self._num_items_in_batch = prompt_ids.size(0)
         # use message dicts for reward function inputs
         completions = completion_messages
         llm_as_judge_reward = completion_reward
@@ -236,7 +251,7 @@ class GRPOEnvTrainer(GRPOTrainer):
         # print(f'\n >>> Finished gathering rewards')
         # Apply weights to each reward function's output and sum
         rewards = (rewards_per_func * self.reward_weights.to(device).unsqueeze(0)).sum(dim=1)
-
+        # import pdb;pdb.set_trace() # n q
         # Compute grouped-wise rewards
         mean_grouped_rewards = rewards.view(-1, self.num_generations).mean(dim=1) # type: ignore
         std_grouped_rewards = rewards.view(-1, self.num_generations).std(dim=1) # type: ignore
@@ -268,6 +283,10 @@ class GRPOEnvTrainer(GRPOTrainer):
         completion_length = completion_length.float().mean().item() # type: ignore
         self._metrics[mode]["completion_length"].append(completion_length)
         self._metrics[mode]["n_rounds"].append(np.mean(completion_steps_gathered))
+
+        # with torch.no_grad():
+        #     ratio = torch.exp(old_per_token_logps - ref_per_token_logps)
+        #     batch["importance_sampling_ratio"] = ratio
         # self._metrics[mode]["completion_steps"].append(completion_steps)
 
         # print(f'>>> (after metric gather) completion_steps: {completion_steps} with type: {type(completion_steps)}')
@@ -320,7 +339,8 @@ class GRPOEnvTrainer(GRPOTrainer):
                     }
                     df = pd.DataFrame(table)
                     wandb.log({"completions": wandb.Table(dataframe=df)}) # type: ignore
-
+        importance_sampling_ratio = torch.ones_like(ref_per_token_logps)
+        print("num_items_in_batch", prompt_ids.size(0))
         return {
             "prompt_ids": prompt_ids,
             "prompt_mask": prompt_mask,
@@ -329,4 +349,6 @@ class GRPOEnvTrainer(GRPOTrainer):
             "old_per_token_logps": old_per_token_logps,
             "ref_per_token_logps": ref_per_token_logps,
             "advantages": advantages,
+            "importance_sampling_ratio": importance_sampling_ratio,   # ←新增
+            # "num_items_in_batch": prompt_ids.size(0)
         }

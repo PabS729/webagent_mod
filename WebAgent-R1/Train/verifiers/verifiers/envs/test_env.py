@@ -1,8 +1,8 @@
-import verifiers as vf
+# from Train.verifiers.verifiers as vf
 # from verifiers.tools import calculator
-from verifiers.prompts import CALCULATOR_FEW_SHOT
-from verifiers.utils import get_model_and_tokenizer
-from verifiers.envs.webarena_env import WebArenaEnv
+# from verifiers.verifiers.prompts import CALCULATOR_FEW_SHOT
+# from verifiers.utils import get_model_and_tokenizer
+from webarena_env import WebArenaEnv
 
 from vllm import LLM, SamplingParams
 import json

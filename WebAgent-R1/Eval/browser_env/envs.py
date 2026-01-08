@@ -14,6 +14,7 @@ import requests
 from beartype import beartype
 from gymnasium import Env
 from gymnasium.spaces import Box, Text
+
 from playwright.sync_api import (
     CDPSession,
     Page,
@@ -22,6 +23,15 @@ from playwright.sync_api import (
     expect,
     sync_playwright,
 )
+
+# from playwright.async_api import (
+#     CDPSession,
+#     Page,
+#     Playwright,
+#     ViewportSize,
+#     expect,
+#     async_playwright,
+# )
 
 DATASET = os.environ["DATASET"]
 if DATASET == "visualwebarena":
@@ -47,6 +57,7 @@ class PlaywrightScript:
     name: str | None = None  # Search, Avatar 2009
     operation: str | None = None  # click, fill, press
     value: str | None = None  # avatar movie, Enter
+
 
 def parse_action(action: str) -> PlaywrightScript:
     splitted = action.strip().split(" ")
@@ -93,6 +104,7 @@ class ScriptBrowserEnv(Env[dict[str, Observation], Action]):
         save_trace_enabled: bool = False,
         sleep_after_execution: float = 0.0,
         captioning_fn=None,
+        n_contexts: int = 16,
     ):
         # TODO: make Space[Action] = ActionSpace
         self.action_space = get_action_space()  # type: ignore[assignment]
@@ -100,9 +112,12 @@ class ScriptBrowserEnv(Env[dict[str, Observation], Action]):
         self.slow_mo = slow_mo
         self.current_viewport_only = current_viewport_only
         self.reset_finished = False
+        # self.reset_finished = [False] * n_contexts
+
         self.viewport_size = viewport_size
         self.save_trace_enabled = save_trace_enabled
         self.sleep_after_execution = sleep_after_execution
+        self.n_contexts = n_contexts
 
         match observation_type:
             case "html" | "accessibility_tree" | "accessibility_tree_with_captioner" | "webrl":
@@ -122,28 +137,44 @@ class ScriptBrowserEnv(Env[dict[str, Observation], Action]):
                     f"Unsupported observation type: {observation_type}"
                 )
 
-        self.observation_handler = ObservationHandler(
-            self.main_observation_type,
-            self.text_observation_type,
-            self.image_observation_type,
-            self.current_viewport_only,
-            self.viewport_size,
-            captioning_fn,
-        )
+        # self.observation_handler = ObservationHandler(
+        #     self.main_observation_type,
+        #     self.text_observation_type,
+        #     self.image_observation_type,
+        #     self.current_viewport_only,
+        #     self.viewport_size,
+        #     captioning_fn,
+        # )
+
+        self.observation_handlers = [
+            ObservationHandler(
+                self.main_observation_type,
+                self.text_observation_type,
+                self.image_observation_type,
+                self.current_viewport_only,
+                self.viewport_size,
+                captioning_fn,
+            )
+            for _ in range(self.n_contexts)
+        ]
 
         self.observation_space = (
-            self.observation_handler.get_observation_space()
+            self.observation_handlers[0].get_observation_space()
         )
 
     @beartype
-    def setup(self, config_file: Path | None = None) -> None:
+    def setup(self, config_file: Path | None = None, config_obj=None) -> None:
         self.context_manager = sync_playwright()
+
         self.playwright = self.context_manager.__enter__()
+
         self.browser = self.playwright.chromium.launch(
             headless=self.headless, slow_mo=self.slow_mo
         )
-
-        if config_file:
+        
+        if config_obj:
+            instance_config = config_obj
+        elif config_file:
             with open(config_file, "r") as f:
                 instance_config = json.load(f)
         else:
@@ -176,24 +207,82 @@ class ScriptBrowserEnv(Env[dict[str, Observation], Action]):
         start_url = instance_config.get("start_url", None)
         geolocation = instance_config.get("geolocation", None)
 
+        storage_state = None if storage_state == "" else storage_state
+        start_url = None if start_url == "" else start_url
+        geolocation = None if geolocation == "" else geolocation
+
         # Use custom viewport size if specified in the config, otherwise use the default.
         viewport_size = self.viewport_size.copy()
         viewport_size.update(instance_config.get("viewport_size", {}))
-        self.observation_handler.viewport_size = viewport_size
 
-        self.context = self.browser.new_context(
+        for obs_handler in self.observation_handlers:
+            obs_handler.viewport_size = viewport_size
+        # self.observation_handler.viewport_size = viewport_size
+
+        # create a list of contexts
+        self.contexts = [self.browser.new_context(
             viewport=viewport_size,
             storage_state=storage_state,
             geolocation=geolocation,
             device_scale_factor=1,
-        )
+        ) for _ in range(self.n_contexts)]
+
+        # self.context = self.browser.new_context(
+        #     viewport=viewport_size,
+        #     storage_state=storage_state,
+        #     geolocation=geolocation,
+        #     device_scale_factor=1,
+        # )
+
         if self.save_trace_enabled:
-            self.context.tracing.start(screenshots=True, snapshots=True)
+            for context in self.contexts:
+                context.tracing.start(screenshots=True, snapshots=True)
 
         if start_url:
+            self.pages = []
             start_urls = start_url.split(" |AND| ")
-            for url in start_urls:
-                page = self.context.new_page()
+            for context in self.contexts:
+                for url in start_urls:
+                    page = context.new_page()
+                    if self.text_observation_type in [
+                        "accessibility_tree",
+                        "accessibility_tree_with_captioner",
+                    ]:
+                        client = page.context.new_cdp_session(page)
+                        client.send("Accessibility.enable")
+                        client.detach()
+
+                    max_retries = 3
+                    flag = False
+                    for attempt in range(max_retries):
+                        try:
+                            # Try with progressively less strict conditions
+                            if attempt == 0:
+                                page.goto(url, timeout=60000, wait_until='load')
+                            elif attempt == 1:
+                                page.goto(url, timeout=60000, wait_until='domcontentloaded')
+                            else:
+                                page.goto(url, timeout=60000, wait_until='commit')
+                                
+                            page.wait_for_load_state('networkidle', timeout=30000)
+                            flag = True
+                            break
+                        except Exception as e:
+                            print(f"Attempt {attempt + 1} failed with strategy {attempt}: {e}")
+                            time.sleep(1)
+                    
+                    if not flag:
+                        page.goto(url, timeout=60000)
+                        time.sleep(3) # see VAB-WebArena-Lite/evaluation_harness/evaluators.py # Line 559
+                    
+                # set the first page as the current page
+                print("going to", url)
+                self.pages.append(context.pages[0])
+                self.pages[-1].bring_to_front()
+        else:
+            self.pages = []
+            for context in self.contexts:
+                page = context.new_page()
                 if self.text_observation_type in [
                     "accessibility_tree",
                     "accessibility_tree_with_captioner",
@@ -201,34 +290,26 @@ class ScriptBrowserEnv(Env[dict[str, Observation], Action]):
                     client = page.context.new_cdp_session(page)
                     client.send("Accessibility.enable")
                     client.detach()
-                page.goto(url)
-            # set the first page as the current page
-            self.page = self.context.pages[0]
-            self.page.bring_to_front()
-        else:
-            self.page = self.context.new_page()
-            if self.text_observation_type in [
-                "accessibility_tree",
-                "accessibility_tree_with_captioner",
-            ]:
-                client = self.page.context.new_cdp_session(self.page)
-                client.send("Accessibility.enable")
-                client.detach()
+                self.pages.append(page)
+            
 
-    def _get_obs(self) -> dict[str, Observation]:
-        obs = self.observation_handler.get_observation(self.page)
+    def _get_obs(self, context_id) -> dict[str, Observation]:
+        obs = self.observation_handlers[context_id].get_observation(self.pages[context_id])
         return obs
 
-    def _get_obs_metadata(self) -> dict[str, ObservationMetadata]:
-        metadata = self.observation_handler.get_observation_metadata()
+    def _get_page(self, context_id) -> Page:
+        return self.pages[context_id]
+
+    def _get_obs_metadata(self, context_id) -> dict[str, ObservationMetadata]:
+        metadata = self.observation_handlers[context_id].get_observation_metadata()
         return metadata
 
-    @beartype
+    # @beartype
     def reset(
         self,
         *,
         seed: int | None = None,
-        options: dict[str, str] | None = None,
+        options: dict[str, dict] | None = None,
     ) -> tuple[dict[str, Observation], dict[str, Any]]:
         """
         Reset the environment.
@@ -239,7 +320,9 @@ class ScriptBrowserEnv(Env[dict[str, Observation], Action]):
         if self.reset_finished:
             self.context_manager.__exit__()
 
-        if options is not None and "config_file" in options:
+        if options is not None and "config_obj" in options:
+            self.setup(config_obj=options["config_obj"])
+        elif options is not None and "config_file" in options:
             config_file = Path(options["config_file"])
             if config_file.exists():
                 self.setup(config_file=config_file)
@@ -247,32 +330,37 @@ class ScriptBrowserEnv(Env[dict[str, Observation], Action]):
                 raise ValueError(f"Config file {config_file} does not exist.")
         else:
             self.setup()
-        self.reset_finished = True
-        timeout_in_ms = 120000
-        self.page.set_default_timeout(timeout_in_ms)
-        self.page.set_default_navigation_timeout(timeout_in_ms)
-        self.page.wait_for_timeout(int(self.sleep_after_execution * 1000))
 
-        observation = self._get_obs()
-        observation_metadata = self._get_obs_metadata()
-        info = {
-            "page": DetachedPage(self.page.url, ""),
-            "fail_error": "",
-            "observation_metadata": observation_metadata,
-        }
+        # self.reset_finished[context_id] = True
+        self.reset_finished = True
+
+        timeout_in_ms = 120000
+        for context_id in range(self.n_contexts):
+            self.pages[context_id].set_default_timeout(timeout_in_ms)
+            self.pages[context_id].set_default_navigation_timeout(timeout_in_ms)
+            self.pages[context_id].wait_for_timeout(int(self.sleep_after_execution * 1000))
+
+            observation = self._get_obs(context_id)
+            observation_metadata = self._get_obs_metadata(context_id)
+            info = {
+                "page": DetachedPage(self.pages[context_id].url, ""),
+                "fail_error": "",
+                "observation_metadata": observation_metadata,
+            }
 
         return (observation, info)
 
     def save_trace(self, trace_path: str | Path) -> None:
         if self.save_trace_enabled:
-            self.context.tracing.stop(path=trace_path)
+            for context in self.contexts:
+                context.tracing.stop(path=trace_path)
 
     def close(self) -> None:
         if self.reset_finished:
             self.context_manager.__exit__()
 
     def step(
-        self, action: Action
+        self, action: Action, context_id: int
     ) -> tuple[dict[str, Observation], float, bool, bool, dict[str, Any]]:
         if not self.reset_finished:
             raise RuntimeError("Call reset first before calling step.")
@@ -281,30 +369,30 @@ class ScriptBrowserEnv(Env[dict[str, Observation], Action]):
         fail_error = ""
         try:
             if self.text_observation_type == 'webrl':
-                self.page = execute_action_webrl(
+                self.pages[context_id] = execute_action_webrl(
                     action,
-                    self.page,
-                    self.context,
-                    self.observation_handler.action_processor,
+                    self.pages[context_id],
+                    self.contexts[context_id],
+                    self.observation_handlers[context_id].action_processor,
                     self.sleep_after_execution,
                 )
             else:
-                self.page = execute_action(
+                self.pages[context_id] = execute_action(
                     action,
-                    self.page,
-                    self.context,
-                    self.observation_handler.action_processor,
+                    self.pages[context_id],
+                    self.contexts[context_id],
+                    self.observation_handlers[context_id].action_processor,
                     self.sleep_after_execution,
                 )
             success = True
         except Exception as e:
             fail_error = str(e)
 
-        observation = self._get_obs()
-        observation_metadata = self._get_obs_metadata()
+        observation = self._get_obs(context_id)
+        observation_metadata = self._get_obs_metadata(context_id)
 
         info = {
-            "page": DetachedPage(self.page.url, self.page.content()),
+            "page": DetachedPage(self.pages[context_id].url, self.pages[context_id].content()),
             "fail_error": fail_error,
             "observation_metadata": observation_metadata,
         }

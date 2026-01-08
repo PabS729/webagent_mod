@@ -79,7 +79,7 @@ def get_parsed_html(page):
     
     packet = modify_page(page)
     raw_html = packet["modified_html"]
-    
+    print("raw_html:", raw_html)
     args = {
         "use_position": True,
         "rect_dict": {},
@@ -92,11 +92,13 @@ def get_parsed_html(page):
         "prompt": "xml",
         "dataset": "pipeline"
     }
-    
+
+
     hp = HtmlParser(raw_html, args)
     res = hp.parse_tree()
+    print(res)
     page_html = res.get("html", "")
-    
+    print("got html:", page_html)
     packet["html"] = page_html
     
     # for debug

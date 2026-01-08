@@ -276,6 +276,7 @@ class ScriptBrowserEnv(Env[dict[str, Observation], Action]):
                         time.sleep(3) # see VAB-WebArena-Lite/evaluation_harness/evaluators.py # Line 559
                     
                 # set the first page as the current page
+                print("going to", url)
                 self.pages.append(context.pages[0])
                 self.pages[-1].bring_to_front()
         else:
@@ -303,12 +304,12 @@ class ScriptBrowserEnv(Env[dict[str, Observation], Action]):
         metadata = self.observation_handlers[context_id].get_observation_metadata()
         return metadata
 
-    @beartype
+    # @beartype
     def reset(
         self,
         *,
         seed: int | None = None,
-        options: dict[str, str] | None = None,
+        options: dict[str, dict] | None = None,
     ) -> tuple[dict[str, Observation], dict[str, Any]]:
         """
         Reset the environment.

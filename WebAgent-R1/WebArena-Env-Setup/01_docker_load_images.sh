@@ -14,15 +14,39 @@ assert() {
   fi
 }
 
-load_docker_image() {
-  local IMAGE_NAME="$1"
-  local INPUT_FILE="$2"
+# load_docker_image() {
+#   local IMAGE_NAME="$1"
+#   local INPUT_FILE="$2"
 
-  if ! docker images --format "{{.Repository}}:{{.Tag}}" | grep -q "^${IMAGE_NAME}:"; then
-    echo "Loading Docker image ${IMAGE_NAME} from ${INPUT_FILE}"
-    docker load --input "${INPUT_FILE}"
-  else
-    echo "Docker image ${IMAGE_NAME} is already loaded."
+#   if ! docker images --format "{{.Repository}}:{{.Tag}}" | grep -q "^${IMAGE_NAME}:"; then
+#     echo "Loading Docker image ${IMAGE_NAME} from ${INPUT_FILE}"
+#     docker load --input "${INPUT_FILE}"
+#   else
+#     echo "Docker image ${IMAGE_NAME} is already loaded."
+#   fi
+# }
+load_docker_image() {
+  local IMAGE_NAME="$1"          # 例如  shopping_final_0712
+  local INPUT_FILE="$2"          # 例如  ./images/shopping_final_0712.tar
+
+  # 1. 等 daemon 就绪（最多 5 s）
+  local n=0
+  until docker version >/dev/null 2>&1; do
+    ((n++<5)) || { echo "Docker daemon 仍未就绪，放弃"; return 1; }
+    sleep 1
+  done
+
+  # 2. 精确匹配镜像全名（含 :tag 或默认 :latest）
+  if docker images --format "{{.Repository}}:{{.Tag}}" | grep -Fxq "${IMAGE_NAME}"; then
+    echo "Docker image ${IMAGE_NAME} 已存在，跳过加载."
+    return 0
+  fi
+
+  # 3. 加载 + 简单重试
+  echo "Loading Docker image ${IMAGE_NAME} from ${INPUT_FILE}"
+  if ! sudo docker load --input "${INPUT_FILE}"; then
+    echo "首次加载失败，再试一次..."
+    sudo docker load --input "${INPUT_FILE}"
   fi
 }
 
